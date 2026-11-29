@@ -60,34 +60,57 @@ class Ant:
     def visit_probabilistic_attraction(self, pheromone_trails):
         current_attraction = self.visited_attractions[-1]
         all_attractions = set(range(0, ATTRACTION_COUNT))
-        possible_attractions = all_attractions - set(self.visited_attractions)
-        possible_indexes = []
-        possible_probabilities = []
-        total_probabilities = 0
-        for attraction in possible_attractions:
-            possible_indexes.append(attraction)
-            pheromones_on_path = math.pow(pheromone_trails[current_attraction][attraction], ALPHA)
-            heuristic_for_path = math.pow(1 / attraction_distances[current_attraction][attraction], BETA)
-            probability = pheromones_on_path * heuristic_for_path
-            possible_probabilities.append(probability)
-            total_probabilities += probability
-        possible_probabilities = [probability / total_probabilities for probability in possible_probabilities]
-        return [possible_indexes, possible_probabilities, len(possible_attractions)]
+        possible_indexes = sorted(all_attractions - set(self.visited_attractions))
+        if not possible_indexes:
+            raise ValueError('No unvisited attractions remain.')
+
+        # Work with log(tau**alpha / distance**beta) so tiny positive trails
+        # retain their relative weights instead of rounding all weights to zero.
+        log_weights = []
+        for attraction in possible_indexes:
+            pheromones = pheromone_trails[current_attraction][attraction]
+            if ALPHA == 0:
+                log_pheromones = 0.0  # Ignore pheromones, including zero trails.
+            elif pheromones == 0:
+                log_pheromones = -math.inf
+            else:
+                log_pheromones = ALPHA * math.log(pheromones)
+            log_weights.append(
+                log_pheromones - BETA * math.log(attraction_distances[current_attraction][attraction]))
+
+        largest_log_weight = max(log_weights)
+        if largest_log_weight == -math.inf:
+            # No remaining edge has a positive weight: explore uniformly.
+            possible_probabilities = [1 / len(possible_indexes)] * len(possible_indexes)
+        else:
+            # A common scale leaves probabilities unchanged. The largest
+            # scaled weight is 1, so the total cannot underflow to zero.
+            weights = [math.exp(weight - largest_log_weight) for weight in log_weights]
+            total_weight = math.fsum(weights)
+            possible_probabilities = [weight / total_weight for weight in weights]
+        return [possible_indexes, possible_probabilities, len(possible_indexes)]
 
     # Select an attraction using the probabilities of visiting adjacent unvisited attractions
     @staticmethod
     def roulette_wheel_selection(probabilities):
-        slices = []
-        total = 0
         possible_indexes = probabilities[0]
         possible_probabilities = probabilities[1]
-        possible_attractions_count = probabilities[2]
-        for i in range(0, possible_attractions_count):
-            slices.append([possible_indexes[i], total, total + possible_probabilities[i]])
-            total += possible_probabilities[i]
-        spin = random.random()
-        result = [s[0] for s in slices if s[1] < spin <= s[2]]
-        return result[0]
+        total = math.fsum(possible_probabilities)
+        if not possible_indexes or total <= 0 or not math.isfinite(total):
+            raise ValueError('Attraction probabilities must have a finite, positive total.')
+
+        spin = random.random() * total
+        cumulative = 0.0
+        last_positive_index = None
+        for attraction, probability in zip(possible_indexes, possible_probabilities):
+            if probability > 0:
+                last_positive_index = attraction
+                cumulative += probability
+                # Half-open intervals include a spin of zero and skip zero weights.
+                if spin < cumulative:
+                    return attraction
+        # Rounding may leave a small gap at the end of the cumulative sum.
+        return last_positive_index
 
     # Get the total distance travelled by this ant
     def get_distance_travelled(self):
